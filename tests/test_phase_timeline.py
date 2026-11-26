@@ -645,3 +645,107 @@ def test_projects_without_a_brainstorm_are_unchanged(tmp_path: Path) -> None:
     before = run(root, "--print").stdout
     (root / "README.md").write_text("# not a brainstorm file\n")
     assert run(root, "--print").stdout == before
+
+
+# --------------------------------------------------------------- ADR-0038: rewritten merged times
+
+
+def _drift_repo(root: Path) -> Path:
+    """A git repo whose plan is the modern fixture (four merged bullets with a claim hash)."""
+
+    def run(*args: str) -> None:
+        subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+
+    run("init", "-q", "-b", "main")
+    for k, v in (
+        ("user.email", "t@example.invalid"),
+        ("user.name", "T"),
+        ("commit.gpgsign", "false"),
+    ):
+        run("config", k, v)
+    (root / "XYZ_IMPLEMENTATION_PLAN.md").write_text(
+        (FIXTURES / "modern.md").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    run("add", "-A")
+    run("commit", "-q", "-m", "docs(plan): bootstrap")
+    return root
+
+
+def _set_times(plan: Path, claims: list[str], stamp: str, note: str = "") -> None:
+    """Point the finished and merged times of the bullets with these claim hashes at ``stamp``."""
+    lines = plan.read_text(encoding="utf-8").splitlines()
+    for i, line in enumerate(lines):
+        if line.startswith("- **Timeline:**") and any(c in line for c in claims):
+            head = line.split(" · finished ", 1)[0]
+            lines[i] = f"{head} · finished {stamp} · merged {stamp}{note}"
+    plan.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _commit(root: Path, msg: str) -> None:
+    for args in (("add", "-A"), ("commit", "-q", "-m", msg)):
+        subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+
+
+BAD = "2026-11-26 01:34 CST"
+
+
+def test_a_commit_rewriting_several_merged_times_is_flagged_until_restored(tmp_path: Path) -> None:
+    root = _drift_repo(tmp_path)
+    plan = root / "XYZ_IMPLEMENTATION_PLAN.md"
+    before = plan.read_text(encoding="utf-8")
+    assert pt.timeline_drift(root, plan) == []
+    _set_times(plan, ["1111111", "2222222"], BAD)
+    _commit(root, "docs: close-out that rewrote others")
+    problems = pt.timeline_drift(root, plan)
+    assert len(problems) == 2, problems
+    assert all("rewrote finished" in p and BAD in p for p in problems)
+    sha = subprocess.run(
+        ["git", "-C", str(root), "log", "-1", "--format=%h"], capture_output=True, text=True
+    ).stdout.strip()
+    assert all(sha in p for p in problems)
+    assert pt.main(["--repo", str(root), "--check"]) == pt.EXIT_DRIFT
+    # Restoring the old values is a repair, even though it also touches two phases.
+    plan.write_text(before, encoding="utf-8")
+    _commit(root, "docs: restore")
+    assert pt.timeline_drift(root, plan) == []
+    assert pt.main(["--repo", str(root), "--check"]) != pt.EXIT_DRIFT
+
+
+def test_a_single_phase_fix_is_not_flagged(tmp_path: Path) -> None:
+    root = _drift_repo(tmp_path)
+    plan = root / "XYZ_IMPLEMENTATION_PLAN.md"
+    _set_times(plan, ["2222222"], "2026-10-21 04:23 CDT")
+    _commit(root, "docs: merge minute")
+    assert pt.timeline_drift(root, plan) == []
+
+
+def test_an_uncommitted_mass_rewrite_is_flagged(tmp_path: Path) -> None:
+    root = _drift_repo(tmp_path)
+    plan = root / "XYZ_IMPLEMENTATION_PLAN.md"
+    _set_times(plan, ["1111111", "2222222", "4444444"], BAD)
+    problems = pt.timeline_drift(root, plan)
+    assert len(problems) == 3 and all("the uncommitted plan" in p for p in problems), problems
+
+
+def test_corrected_bullets_and_unmerged_bullets_are_left_alone(tmp_path: Path) -> None:
+    root = _drift_repo(tmp_path)
+    plan = root / "XYZ_IMPLEMENTATION_PLAN.md"
+    _set_times(plan, ["1111111", "2222222"], BAD, " (corrected 2026-11-26 02:00 CST: test)")
+    _commit(root, "docs: deliberate correction")
+    assert pt.timeline_drift(root, plan) == []
+    # A bullet that was never merged ("blocked … to (open)") is not a merged time.
+    assert (
+        pt._tl_times("- **Timeline:** started x (claim commit 5555555) · blocked y to (open)")
+        is None
+    )
+
+
+def test_write_warns_but_keeps_its_exit_code(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _drift_repo(tmp_path)
+    plan = root / "XYZ_IMPLEMENTATION_PLAN.md"
+    _set_times(plan, ["1111111", "2222222"], BAD)
+    _commit(root, "docs: rewrite")
+    assert pt.main(["--repo", str(root), "--write"]) == 0
+    assert "merged phase time changed" in capsys.readouterr().err

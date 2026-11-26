@@ -27,7 +27,8 @@ Only text between the markers is ever rewritten. The output depends only on the 
 clock is read), so ``--check`` is deterministic.
 
     python3 scripts/phase_timeline.py --write [--vault-note PATH] [--brainstorm PATH ...]
-    python3 scripts/phase_timeline.py --check      # exit 1 if any output is stale
+    python3 scripts/phase_timeline.py --check      # exit 1 if any output is stale,
+                                                    # exit 3 if merged phases' times were rewritten
     python3 scripts/phase_timeline.py --print      # the block on stdout
 """
 
@@ -55,6 +56,7 @@ _START_PREFIX = "<!-- phase-timeline:start"
 EXIT_STALE = 1
 Add = Callable[[str], None]
 EXIT_USAGE = 2
+EXIT_DRIFT = 3
 
 # ------------------------------------------------------------------------------------------ time
 
@@ -1687,7 +1689,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repo", type=Path, default=Path("."), help="repository root (default: .)")
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--write", action="store_true", help="update the outputs in place")
-    mode.add_argument("--check", action="store_true", help="exit 1 if any output is stale")
+    mode.add_argument(
+        "--check",
+        action="store_true",
+        help="exit 1 if any output is stale, 3 if merged phases' recorded times were rewritten",
+    )
     mode.add_argument("--print", action="store_true", help="print the block (default)")
     ap.add_argument("--vault-note", type=Path, help="also update this note (no image)")
     ap.add_argument("--gap-minutes", type=int, default=60, help="idle gap to collapse (60)")
@@ -1725,12 +1731,26 @@ def main(argv: list[str] | None = None) -> int:
     except (TimelineError, OSError, UnicodeDecodeError) as exc:
         print(f"phase_timeline: {exc}", file=sys.stderr)
         return EXIT_USAGE
+    try:
+        drift = timeline_drift(repo, locate_plan(repo)[0])
+    except (TimelineError, OSError, UnicodeDecodeError):
+        drift = []
+    for d in drift:
+        print(f"phase_timeline: merged phase time changed: {d}", file=sys.stderr)
+    if drift:
+        print(
+            "phase_timeline: a merged phase's finished/merged times are history; restore them "
+            "from git, or mark a deliberate fix with '(corrected <TS>: <why>)' in that bullet",
+            file=sys.stderr,
+        )
     stale = []
     for path, text in wanted.items():
         current = path.read_text(encoding="utf-8") if path.is_file() else None
         if current != text:
             stale.append(path)
     if args.check:
+        if drift:
+            return EXIT_DRIFT
         if stale:
             names = ", ".join(_rel(p, repo) for p in stale)
             print(f"phase_timeline: timeline stale: {names} (run --write on main)", file=sys.stderr)
@@ -1742,6 +1762,141 @@ def main(argv: list[str] | None = None) -> int:
     if not stale:
         print("phase_timeline: up to date")
     return 0
+
+
+# --------------------------------------------------------------------------- recorded-time drift
+
+_TL_BULLET = re.compile(
+    r"^- \*\*Timeline:\*\* (?P<key>(?:started|reopened) .*?\(claim commit `?[0-9a-f]+`?\)) · "
+)
+_TL_TIMES = re.compile(r"· finished (?P<fin>.+?) · merged (?P<mer>.+?)(?: · |$)")
+_PHASE_HEADING = re.compile(r"^### .*?: Phase (?P<id>\d{2}[a-z]?)\b")
+
+
+def _tl_times(line: str) -> tuple[str, str] | None:
+    """``(finished, merged)`` of a Timeline bullet once it is merged (a real merge time)."""
+    m = _TL_TIMES.search(line)
+    if not m or not m.group("mer")[:1].isdigit():
+        return None
+    return m.group("fin").strip(), m.group("mer").strip()
+
+
+def _times_by_key(lines: list[str]) -> dict[str, tuple[str, str] | None]:
+    """Timeline bullets by their unique prefix: ``(finished, merged)``, or None if not merged."""
+    out: dict[str, tuple[str, str] | None] = {}
+    for line in lines:
+        m = _TL_BULLET.match(line)
+        if m:
+            out[m.group("key")] = _tl_times(line)
+    return out
+
+
+def _mass_rewrites(before: dict, after: dict) -> dict[str, tuple]:
+    """Bullets whose merged times one change rewrote, if it rewrote more than one phase's."""
+    changed = {
+        k: (before[k], after[k])
+        for k in before.keys() & after.keys()
+        if before[k] is not None and after[k] != before[k]
+    }
+    return changed if len(changed) > 1 else {}
+
+
+def timeline_drift(repo: Path, plan: Path) -> list[str]:
+    """Merged phases whose recorded times a later change rewrote along with other phases'.
+
+    A close-out edits its own Timeline bullet (and may fix its merge minute); it never rewrites
+    another merged phase's ``finished`` or ``merged`` time. On 2026-11-26 one close-out set 41
+    earlier phases to its own time, which drew them as 20-day bars. So a single commit, or the
+    uncommitted working tree against ``HEAD``, that changes the times of more than one already
+    merged bullet is flagged, for as long as a bullet it rewrote still carries the rewritten
+    value. Bullets are matched by their unique ``started|reopened <TS> (claim commit <hash>)``
+    prefix (backticks optional). A deliberate correction is allowed by writing
+    ``(corrected <TS>: <why>)`` in that bullet.
+    """
+    try:
+        rel = plan.relative_to(repo)
+    except ValueError:
+        return []
+    try:
+        out = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo),
+                "log",
+                "--reverse",
+                "-p",
+                "-U0",
+                "--format=%x00%h",
+                "--",
+                str(rel),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        head = subprocess.run(
+            ["git", "-C", str(repo), "show", f"HEAD:{rel.as_posix()}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return []
+    if out.returncode != 0:
+        return []
+    rewritten: dict[str, tuple[tuple, tuple, str]] = {}
+    seen: dict[str, list] = {}
+    commit, minus, plus = "", [], []
+
+    def record(k: str, was, became, where: str) -> None:
+        # Changing a bullet back to a value it held before is a repair, not a rewrite.
+        if became in seen.get(k, []):
+            rewritten.pop(k, None)
+        else:
+            rewritten[k] = (was, became, where)
+
+    def close() -> None:
+        for k, (was, became) in _mass_rewrites(_times_by_key(minus), _times_by_key(plus)).items():
+            record(k, was, became, commit)
+        for k, v in _times_by_key(plus).items():
+            seen.setdefault(k, []).append(v)
+
+    for line in out.stdout.splitlines():
+        if line.startswith("\x00"):
+            close()
+            commit, minus, plus = line[1:].strip(), [], []
+        elif line.startswith("-- **Timeline:**"):
+            minus.append(line[1:])
+        elif line.startswith("+- **Timeline:**"):
+            plus.append(line[1:])
+    close()
+    current_lines = plan.read_text(encoding="utf-8").splitlines()
+    if head.returncode == 0:
+        pending = _mass_rewrites(
+            _times_by_key(head.stdout.splitlines()), _times_by_key(current_lines)
+        )
+        for k, (was, became) in pending.items():
+            record(k, was, became, "the uncommitted plan")
+    problems = []
+    phase = "?"
+    for line in current_lines:
+        h = _PHASE_HEADING.match(line)
+        if h:
+            phase = h.group("id")
+            continue
+        m = _TL_BULLET.match(line)
+        if not m or m.group("key") not in rewritten or "(corrected " in line:
+            continue
+        was, became, where = rewritten[m.group("key")]
+        if _tl_times(line) == became:
+            problems.append(
+                f"Phase {phase}: {where} rewrote finished {was[0]} · merged {was[1]} to "
+                f"finished {became[0]} · merged {became[1]}"
+                if became
+                else f"Phase {phase}: {where} removed finished {was[0]} · merged {was[1]}"
+            )
+    return problems
 
 
 def _rel(p: Path, repo: Path) -> str:

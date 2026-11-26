@@ -98,3 +98,19 @@ def test_untracked_and_brainstorm_files_do_not_block_the_refresh(tmp_path: Path)
     )
     edited = timeline.refresh(root)  # 2 entries now: the stale bar is redrawn
     assert edited.committed, edited.reason
+
+
+def test_rewritten_merged_times_still_refresh_and_say_so(tmp_path: Path) -> None:
+    # ADR-0038: --check exits 3; the refresh still runs and its reason carries the warning.
+    root = project(tmp_path)
+    plan = root / "XYZ_IMPLEMENTATION_PLAN.md"
+    lines = plan.read_text(encoding="utf-8").splitlines()
+    for i, line in enumerate(lines):
+        if line.startswith("- **Timeline:**") and ("1111111" in line or "2222222" in line):
+            lines[i] = line.split(" · finished ", 1)[0] + (
+                " · finished 2026-11-26 01:34 CST · merged 2026-11-26 01:34 CST"
+            )
+    plan.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    git(root, "commit", "-q", "-am", "docs: a close-out that rewrote two phases")
+    result = timeline.refresh(root)
+    assert "generator warning: merged phase times rewritten" in result.reason, result.reason

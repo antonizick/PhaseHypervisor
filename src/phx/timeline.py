@@ -18,6 +18,7 @@ from pathlib import Path
 from phx.vault import note_path
 
 SCRIPT = Path("scripts") / "phase_timeline.py"
+DRIFT = 3  # the generator's EXIT_DRIFT (ADR-0038)
 SUBJECT = "docs(plan): refresh timeline"
 GROWTH_S = 1800.0  # an open bar is redrawn at least this often while a phase runs
 TIMEOUT_S = 60
@@ -82,8 +83,17 @@ def _refresh(repo: Path, grow: bool) -> Refresh:
     check = _run(repo, *script, "--check", *extra)
     if check.returncode == 0 and not grow:
         return Refresh(False, "up to date")
-    if check.returncode not in (0, 1):
+    if check.returncode not in (0, 1, DRIFT):
         return Refresh(False, f"generator failed: {check.stderr.strip()[:200]}")
+    # ADR-0038: merged phases' times were rewritten. Still refresh, but say so (logged).
+    warn = ""
+    if check.returncode == DRIFT:
+        first = next(
+            (ln for ln in check.stderr.splitlines() if "merged phase time changed" in ln), ""
+        )
+        warn = "generator warning: merged phase times rewritten" + (
+            f" ({first.split('changed: ', 1)[-1][:160]})" if first else ""
+        )
     write = _run(repo, *script, "--write", "--as-of", time.strftime("%Y-%m-%d %H:%M %Z"), *extra)
     if write.returncode == 2 and "--as-of" in write.stderr:  # a project's older script copy
         write = _run(repo, *script, "--write", *extra)
@@ -96,11 +106,11 @@ def _refresh(repo: Path, grow: bool) -> Refresh:
     ]
     tracked = [p for p in changed if (repo / p).is_file() and not Path(p).is_absolute()]
     if not tracked:
-        return Refresh(False, "vault note refreshed" if changed else "up to date")
+        return Refresh(False, warn or ("vault note refreshed" if changed else "up to date"))
     if _git(repo, "add", "--", *tracked).returncode != 0:
         return Refresh(False, "git add failed")
     commit = _git(repo, "commit", "-q", "-m", SUBJECT, "--", *tracked)
     if commit.returncode != 0:
         _git(repo, "checkout", "-q", "HEAD", "--", *tracked)  # generated: leave main clean
         return Refresh(False, f"git commit failed: {commit.stderr.strip()[:200]}")
-    return Refresh(True, "refreshed " + ", ".join(tracked))
+    return Refresh(True, "refreshed " + ", ".join(tracked) + (f"; {warn}" if warn else ""))

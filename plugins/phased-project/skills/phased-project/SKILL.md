@@ -225,14 +225,20 @@ waited and merged. It is **generated, never drawn by hand**, by `scripts/phase_t
   and totals. The plan has the block under `## Timeline`, **after** the phase table; the final report has it in its
   timeline section; the vault note (if any) gets it without the image, since a vault cannot show a file outside it.
 - **Commands:** `--write` (update everything in place, atomically, only between the markers), `--check` (exit 1
-  if anything is stale, changes nothing), `--print` (the block on stdout); `--vault-note PATH`; `--repo DIR`.
+  if anything is stale, exit 3 if merged phases' recorded times were rewritten (below), changes nothing), `--print` (the block on stdout); `--vault-note PATH`; `--repo DIR`.
   Missing markers or plan: exit 2. The output depends only on the repo state ("as of" is the latest recorded
   event, not the clock), so two runs give identical bytes.
 - **When it runs:** only on `main`, never on a phase branch, so parallel branches never conflict over it:
   after the merge at every close-out, in the `⛔` commit (block) and the resume commit, and before the
   `/phase-add` planning commit. The claim commit stays status-only, but the next commit refreshes the timeline so the running
-  phase shows at once (`phx` also does it while a phase runs). `/phase status` runs `--check` and reports "timeline stale" (expected right after a claim)
-  but never writes. **Conflict rule:** if the block or the SVG ever conflicts, take either side and re-run
+  phase shows at once (`phx` also does it while a phase runs). `/phase status` runs `--check` and reports "timeline stale" (expected right after a claim), or "merged phase times rewritten" on exit 3
+  but never writes. **Rewritten history (ADR-0038):** a merged phase's `finished` and `merged` times are history. A close-out
+  edits only its own Timeline bullet; never search-and-replace a timestamp across the Phase Log (one Lucent2
+  close-out set 41 earlier phases to its own time). `--check` exits 3 when one commit, or the uncommitted plan,
+  changed the times of more than one already-merged bullet and a rewritten value is still there, naming the
+  phase, the commit and the old times; restore them from git. A change back to an earlier value is a repair,
+  and `(corrected <TS>: <why>)` in a bullet allows a deliberate fix. `--write` prints the same warning.
+  **Conflict rule:** if the block or the SVG ever conflicts, take either side and re-run
   `--write`; never merge it by hand.
 - **Changing it:** the script is the same file in every repo. Improve it in the skill, then copy it over.
 

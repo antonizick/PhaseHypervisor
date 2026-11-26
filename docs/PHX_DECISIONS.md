@@ -41,6 +41,7 @@ Lightweight ADRs. Append new decisions at the bottom, and never rewrite history:
 | ADR-0035 | 2026-11-05 06:26 CST | `phx report` saves by default: note and `charts<stamp>` folder in the vault unless an output is chosen, `--no-save` to print only (amends ADR-0032's read-only default) | Accepted | 12h |
 | ADR-0036 | 2026-11-09 17:40 CST | `phx run --only NN` runs exactly one named phase, ignoring other phases' states; gates and refusals still apply to it | Accepted | 12i |
 | ADR-0037 | 2026-11-15 07:39 CST | Brainstorm documents are a first-class planning input: detected by convention, drawn in the timeline from their own entry stamps, traced into the spec, read by `/phase`, `/phase-add` and preflight | Accepted | 12j |
+| ADR-0038 | 2026-11-26 13:35 CST | The timeline generator's `--check` exits 3 when one change rewrote the finished/merged times of more than one already-merged phase and the rewritten value is still present; restores clear it, `(corrected <TS>: <why>)` allows a deliberate fix; `--write` only warns | Accepted | planning 12k |
 
 ---
 
@@ -686,3 +687,9 @@ A fourth: a verification killed by SIGTERM logs `verify` outcome `failed`, and t
 **Decision.** A. A root Markdown file whose name contains `brainstorm` (or a `**Brainstorm:**` plan header) is the source. The generator draws bursts (gap over 90 minutes) from its `**YYYY-MM-DD HH:MM**` entry headers, unless a hand-written brainstorm `Planning:` entry exists. `/phased-project` writes a Brainstorm trace (item, stamp, disposition) in the spec Amendments, a `- **Brainstorm:**` Phase Log bullet and a vault section; `/phase-add` reads only entries after "covered through"; `/phase` and preflight read the trace. The refresh ignores untracked and brainstorm files. The file is committed with Phase 00 unless the owner marks it private. The `PHX-CONTRACT` stays 1.
 
 **Consequences.** Existing projects keep their output byte for byte until a rollout phase copies the new script and commands in. Content beyond stamps and labels is never parsed by tools; the trace is written by the planning agent.
+
+## ADR-0038: The timeline flags a mass rewrite of merged phases' times
+**Recorded.** 2026-11-26 13:35 CST (planning 12k)
+**Context.** On 2026-11-26 a Lucent2 close-out (`3d916f2`) replaced the `finished` and `merged` times of 41 earlier phases with its own, and the generator drew 20-day bars without complaint. Lucent2 added a guard in `cd9b95b`. A first attempt that froze each bullet's first merged value flagged three legitimate edits there: a re-close, a merge-minute fix and an early merge finished later.
+**Decision.** `phase_timeline.py` walks the plan's git history once (`git log --reverse -p -U0`) and the uncommitted plan against `HEAD`. A change that alters the times of more than one already-merged Timeline bullet, matched by its `started|reopened <TS> (claim commit <hash>)` prefix, is a mass rewrite. It is reported while a rewritten bullet still holds the rewritten value. A later change back to a value the bullet held before is a repair, and `(corrected <TS>: <why>)` in a bullet allows a deliberate fix. `--check` exits 3 (`EXIT_DRIFT`) and names the phase, the commit and the old and new times. `--write` prints the same warning but keeps its exit code, so `phx`'s refresh during a run is unaffected.
+**Consequences.** A one-phase rewrite of another phase's time is not caught; that is accepted to avoid false positives. The method's docs tell agents never to search-and-replace timestamps across the Phase Log.

@@ -799,7 +799,7 @@ gantt
 - **Files:** `prompts/PHX_phase-12k-timeline-rewrite-guard.md` (new), this plan, `docs/PHX_DECISIONS.md` (ADR-0038), vault note row and log line.
 
 ### 2026-11-26 13:42 CST: Phase 12k: Timeline guard against rewritten merged-phase times (✅ Complete)
-- **Timeline:** started 2026-11-26 13:33 CST (claim commit `fd8c901`) · finished 2026-11-26 13:42 CST · merged MERGED
+- **Timeline:** started 2026-11-26 13:33 CST (claim commit `fd8c901`) · finished 2026-11-26 13:42 CST · merged 2026-11-26 13:42 CST
 - **Model:** Opus 5.5 (`claude-opus-5-5`), as listed. Interactive; planned and built in one session at Nick's request.
 - **Built:** `timeline_drift` with `_tl_times`, `_times_by_key` and `_mass_rewrites` in the skill's `phase_timeline.py` (copied byte-identically to `scripts/`), `EXIT_DRIFT = 3`, and the wiring in `main`: `--check` reports drift before staleness, and `--write` warns on stderr with its exit code unchanged. `phx.timeline.refresh` accepts exit 3, refreshes, and puts a `generator warning: merged phase times rewritten (…)` in its reason, which the supervisor logs. Docs: `SKILL.md` (Commands, `/phase status`, a "Rewritten history" paragraph), `templates/_shared-instructions.md`, `templates/phase-command.md`, this repo's `.claude/commands/phase.md` and `prompts/PHX_shared-instructions.md`, `docs/PHX_ARCHITECTURE.md`, CHANGELOG, playbook.
 - **Deviations:** the claim-hash backticks are optional in the bullet pattern (the fixtures write `claim commit 1111111`); the same fix went into Lucent2's copy. `phx` refreshes on exit 3 instead of skipping, as ADR-0038 intends. No ADR change.

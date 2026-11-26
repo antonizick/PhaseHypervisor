@@ -181,6 +181,8 @@ gantt
     axisFormat %H:%M
     section Planning
     +12k Phase 12k inserted :done, plan10, 2026-11-26 13:32, 2026-11-26 13:33
+    section Phases
+    12k Timeline guard against rewritten merged-phase times :active, p12ks10, 2026-11-26 13:33, 2026-11-26 13:34
 ```
 
 | Phase | Name | Started | Finished | Merged | Active | Blocked | Claim |
@@ -220,10 +222,9 @@ gantt
 | 12h | `phx report` saves a vault note and charts by default | 2026-11-05 06:27 CST | 06:35 | 06:35 | 8 m |  | `4f95358` |
 | 12i | `phx run --only NN` (one named phase) | 2026-11-09 18:48 CST | 18:55 | 18:55 | 7 m |  | `174764f` |
 | 12j | Brainstorm capture across the method, timeline and PHX | 2026-11-15 07:39 CST | 07:51 | 07:51 | 12 m |  | `4b42450` |
+| 12k | Timeline guard against rewritten merged-phase times | 2026-11-26 13:33 CST | (in progress) |  | < 1 m so far |  | `fd8c901` |
 
 **Totals:** elapsed 31 d 6 h (first recorded start to 2026-11-26 13:33 CST) · active phase time 11 h 10 m (sum over phases) · blocked or paused 25 m · idle 30 d 11 h in 9 gap(s) over 60 min.
-
-**Not started:** 12k.
 <!-- phase-timeline:end -->
 
 ### Model rationale
